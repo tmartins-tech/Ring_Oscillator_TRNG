@@ -1,40 +1,138 @@
-# SPDX-FileCopyrightText: © 2024 Tiny Tapeout
-# SPDX-License-Identifier: Apache-2.0
+"""Deterministic Cocotb tests for the 8x8 RO-TRNG digital sampling path.
+
+TEST_MODE disables all ring oscillators and routes uio_in[7:0] through the
+64 sampling DFFs and output selection. Test results are deterministic in both
+RTL and gate-level simulation; they do not prove physical entropy.
+"""
 
 import cocotb
-from cocotb.clock import Clock
-from cocotb.triggers import ClockCycles
+from cocotb.triggers import Timer
 
 
-@cocotb.test()
-async def test_project(dut):
-    dut._log.info("Start")
+async def delay(ns=30):
+    await Timer(ns, unit="ns")
 
-    # Set the clock period to 10 us (100 KHz)
-    clock = Clock(dut.clk, 10, unit="us")
-    cocotb.start_soon(clock.start())
 
-    # Reset
-    dut._log.info("Reset")
+async def reset(dut):
+    dut.clk.value = 0
+    dut.rst_n.value = 0
     dut.ena.value = 1
     dut.ui_in.value = 0
     dut.uio_in.value = 0
-    dut.rst_n.value = 0
-    await ClockCycles(dut.clk, 10)
+    await delay(100)
+    assert int(dut.uo_out.value) == 0
     dut.rst_n.value = 1
+    await delay(100)
 
-    dut._log.info("Test project behavior")
 
-    # Set the input values you want to test
-    dut.ui_in.value = 20
-    dut.uio_in.value = 30
+async def clock_pulse(dut):
+    # Period is intentionally long, to accommodate gate-level cell delays.
+    dut.clk.value = 0
+    await delay(100)
+    dut.clk.value = 1
+    await delay(100)
+    value = int(dut.uo_out.value)
+    dut.clk.value = 0
+    await delay(50)
+    return value
 
-    # Wait for one clock cycle to see the output values
-    await ClockCycles(dut.clk, 1)
 
-    # The following assersion is just an example of how to check the output values.
-    # Change it to match the actual expected output of your module:
-    assert dut.uo_out.value == 50
+def controls(group, run=1, test=1, unused=0):
+    return ((unused & 0x7) << 5) | ((test & 1) << 4) | ((run & 1) << 3) | (group & 0x7)
 
-    # Keep testing the module by changing the input values, waiting for
-    # one or more clock cycles, and asserting the expected output values.
+
+@cocotb.test()
+async def test_all_groups_and_sample_capture(dut):
+    await reset(dut)
+    assert int(dut.uio_oe.value) == 0
+    assert int(dut.uio_out.value) == 0
+
+    patterns = [0xA5, 0x3C, 0x81, 0x5A, 0xC3, 0xF0, 0x0F, 0x96]
+
+    for group, pattern in enumerate(patterns):
+        # During TEST_MODE, only the selected group's DFFs see the input.
+        dut.ui_in.value = controls(group, run=1, test=1, unused=group & 7)
+        dut.uio_in.value = pattern
+        await delay(100)
+
+        actual = await clock_pulse(dut)
+        assert actual == pattern, (
+            f"Group {group}: sampled 0x{actual:02X}, expected 0x{pattern:02X}"
+        )
+
+        # Input changes without a clock edge must not change Q.
+        dut.uio_in.value = pattern ^ 0xFF
+        await delay(100)
+        assert int(dut.uo_out.value) == pattern, (
+            f"Group {group}: output changed without a sampling edge"
+        )
+
+        # A second rising edge must capture the new byte.
+        new_pattern = pattern ^ 0xFF
+        assert await clock_pulse(dut) == new_pattern
+
+        # The bidirectional bus is input-only in all configurations.
+        assert int(dut.uio_oe.value) == 0
+        assert int(dut.uio_out.value) == 0
+
+    # All unselected groups were sampled with zero during subsequent clocks.
+    # Switching back to group 0 without a new edge exposes its stored zero.
+    dut.ui_in.value = controls(0, run=1, test=1)
+    await delay(100)
+    assert int(dut.uo_out.value) == 0
+
+
+@cocotb.test()
+async def test_run_enable_and_global_enable(dut):
+    await reset(dut)
+
+    dut.ui_in.value = controls(5, run=1, test=1)
+    dut.uio_in.value = 0xD6
+    assert await clock_pulse(dut) == 0xD6
+
+    # RUN low clears sampled outputs on the next sampling clock.
+    dut.ui_in.value = controls(5, run=0, test=1)
+    assert await clock_pulse(dut) == 0
+
+    # RUN high captures again.
+    dut.ui_in.value = controls(5, run=1, test=1)
+    dut.uio_in.value = 0x69
+    assert await clock_pulse(dut) == 0x69
+
+    # Tiny Tapeout ena low has the same disabling effect on next sample.
+    dut.ena.value = 0
+    assert await clock_pulse(dut) == 0
+    dut.ena.value = 1
+    assert await clock_pulse(dut) == 0x69
+
+
+@cocotb.test()
+async def test_async_reset_and_group_isolation(dut):
+    await reset(dut)
+
+    # Sample group 2 only, then observe an unselected group without clocking.
+    dut.ui_in.value = controls(2)
+    dut.uio_in.value = 0xC7
+    assert await clock_pulse(dut) == 0xC7
+
+    dut.ui_in.value = controls(6)
+    await delay(100)
+    assert int(dut.uo_out.value) == 0, "Unselected group retained data"
+
+    # No new edge yet. Group 2 must still have its last sample.
+    dut.ui_in.value = controls(2)
+    await delay(100)
+    assert int(dut.uo_out.value) == 0xC7
+
+    # Asynchronous reset must clear the DFFs even with clk held low.
+    dut.rst_n.value = 0
+    await delay(100)
+    assert int(dut.uo_out.value) == 0
+
+    dut.rst_n.value = 1
+    await delay(100)
+    assert int(dut.uo_out.value) == 0
+
+    # After reset, capture resumes normally.
+    dut.uio_in.value = 0x2D
+    assert await clock_pulse(dut) == 0x2D

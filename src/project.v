@@ -1,27 +1,121 @@
 /*
- * Copyright (c) 2024 Your Name
+ * 8x8 Ring Oscillator TRNG - raw bit sampler
+ * 64 independent 15-inversion ring oscillators (14 INV + 1 NAND).
+ * One D flip-flop per oscillator, eight selected outputs, no XOR.
+ *
+ * TEST_MODE injects a known 8-bit pattern into the 64 sampling flip-flops,
+ * without running any ring. It verifies the sampling and readout logic,
+ * but does not demonstrate physical entropy or RO oscillation.
+ *
  * SPDX-License-Identifier: Apache-2.0
  */
-
 `default_nettype none
 
-module tt_um_example (
-    input  wire [7:0] ui_in,    // Dedicated inputs
-    output wire [7:0] uo_out,   // Dedicated outputs
-    input  wire [7:0] uio_in,   // IOs: Input path
-    output wire [7:0] uio_out,  // IOs: Output path
-    output wire [7:0] uio_oe,   // IOs: Enable path (active high: 0=input, 1=output)
-    input  wire       ena,      // always 1 when the design is powered, so you can ignore it
-    input  wire       clk,      // clock
-    input  wire       rst_n     // reset_n - low to reset
-);
-
-  // All output pins must be assigned. If not used, assign to 0.
-  assign uo_out  = ui_in + uio_in;  // Example: ou_out is the sum of ui_in and uio_in
-  assign uio_out = 0;
-  assign uio_oe  = 0;
-
-  // List all unused inputs to prevent warnings
-  wire _unused = &{ena, clk, rst_n, 1'b0};
-
+// Functional SKY130 cell models for RTL testing ONLY. During physical
+// synthesis and GL_TEST the real SKY130 standard-cell models are used.
+`ifdef RTL_TEST
+module sky130_fd_sc_hd__inv_2 (input wire A, output wire Y);
+    assign Y = ~A;
 endmodule
+module sky130_fd_sc_hd__nand2_1 (
+    input wire A, input wire B, output wire Y
+);
+    assign Y = ~(A & B);
+endmodule
+`endif
+
+(* keep_hierarchy = "yes" *)
+module ro_trng_ring15 (
+    input  wire en,
+    output wire osc
+);
+    // NAND + 14 inverters = 15 inverting stages in a closed loop.
+    (* keep = "true" *) wire [14:0] node;
+    (* keep = "true", dont_touch = "true" *)
+    sky130_fd_sc_hd__nand2_1 u_nand (
+        .A(node[14]), .B(en), .Y(node[0])
+    );
+    genvar j;
+    generate
+        for (j = 0; j < 14; j = j + 1) begin : g_inv
+            (* keep = "true", dont_touch = "true" *)
+            sky130_fd_sc_hd__inv_2 u_inv (
+                .A(node[j]), .Y(node[j+1])
+            );
+        end
+    endgenerate
+
+    // node[1] is held at 0 when en=0 (node[0] is held at 1).
+    // Sampling this node makes inactive rings produce a known zero.
+    assign osc = node[1];
+endmodule
+
+module tt_um_tmartins_ro_trng_8x8 (
+    input  wire [7:0] ui_in,
+    output wire [7:0] uo_out,
+    input  wire [7:0] uio_in,
+    output wire [7:0] uio_out,
+    output wire [7:0] uio_oe,
+    input  wire       ena,
+    input  wire       clk,
+    input  wire       rst_n
+);
+    // ui_in[2:0]: group (0..7), selects eight ROs and output bits
+    // ui_in[3]:   RUN, allows the selected ROs to oscillate
+    // ui_in[4]:   TEST_MODE; 1=sample uio_in[7:0] instead of real ROs
+    // ui_in[7:5]: unused
+    // clk:        sampling clock, every rising edge produces a new sample
+    // uo_out[7:0]: eight raw bits from the selected group's eight DFFs
+    // uio_in[7:0]: test pattern, used ONLY when TEST_MODE=1
+    // uio_out and uio_oe: all zero, no bidirectional output drivers
+
+    wire [2:0] group_sel = ui_in[2:0];
+    wire run_enable = ena && rst_n && ui_in[3];
+    wire test_mode  = ui_in[4];
+    wire ring_enable = run_enable && !test_mode;
+
+    (* keep = "true" *) wire [63:0] sampled_bits;
+    genvar i;
+    generate
+        for (i = 0; i < 64; i = i + 1) begin : g_ro
+            localparam [2:0] GROUP = (i / 8);
+            localparam integer LANE = (i % 8);
+            wire selected = (group_sel == GROUP);
+            wire en_local = ring_enable && selected;
+            (* keep = "true" *) wire ro_signal;
+
+            (* keep = "true", dont_touch = "true" *)
+            ro_trng_ring15 u_ring (
+                .en(en_local), .osc(ro_signal)
+            );
+
+            // The test input only exists for digital verification.
+            // Non-selected groups sample zero in TEST_MODE.
+            wire d_input = test_mode
+                ? (selected ? uio_in[LANE] : 1'b0)
+                : ro_signal;
+
+            // One DFF per RO. All 64 DFFs use the external sampling clock.
+            // There is no XOR, counter or autonomous pseudo-random logic.
+            (* keep = "true" *) reg sample_q;
+            always @(posedge clk or negedge rst_n) begin
+                if (!rst_n)
+                    sample_q <= 1'b0;
+                else if (!run_enable)
+                    sample_q <= 1'b0;
+                else
+                    sample_q <= d_input;
+            end
+            assign sampled_bits[i] = sample_q;
+        end
+    endgenerate
+
+    // Eight 8:1 multiplexers (one per output lane), common group selector.
+    // MUXes are deliberately AFTER the 64 sampling DFFs.
+    assign uo_out = sampled_bits[{group_sel, 3'b000} +: 8];
+    assign uio_out = 8'b00000000;
+    assign uio_oe  = 8'b00000000;
+
+    wire _unused = &{ui_in[7:5], 1'b0};
+endmodule
+`default_nettype wire

@@ -136,3 +136,266 @@ async def test_async_reset_and_group_isolation(dut):
     # After reset, capture resumes normally.
     dut.uio_in.value = 0x2D
     assert await clock_pulse(dut) == 0x2D
+
+
+# ---------------------------------------------------------------------------
+# Extended regression tests: keep the original three tests above unchanged.
+# All tests below use TEST_MODE=1 for active sampling, so no combinational
+# oscillator needs to run inside the RTL or gate-level digital simulator.
+# ---------------------------------------------------------------------------
+
+
+@cocotb.test()
+async def test_walking_one_and_zero_every_lane_every_group(dut):
+    """Detect stuck, swapped or coupled data lanes across all eight groups."""
+    await reset(dut)
+
+    for group in range(8):
+        dut.ui_in.value = controls(group, run=1, test=1)
+        for bit in range(8):
+            walking_one = 1 << bit
+            walking_zero = 0xFF ^ walking_one
+            for pattern in (walking_one, walking_zero):
+                dut.uio_in.value = pattern
+                actual = await clock_pulse(dut)
+                assert actual == pattern, (
+                    f"Group {group}, bit {bit}, pattern 0x{pattern:02X}: "
+                    f"captured 0x{actual:02X}"
+                )
+
+        for pattern in (0x00, 0xFF):
+            dut.uio_in.value = pattern
+            assert await clock_pulse(dut) == pattern, (
+                f"Group {group}, uniform pattern 0x{pattern:02X} failed"
+            )
+
+        assert int(dut.uio_oe.value) == 0
+        assert int(dut.uio_out.value) == 0
+
+
+@cocotb.test()
+async def test_group_mux_changes_between_sampling_edges(dut):
+    """MUX is combinational; changing group does not resample any DFF."""
+    await reset(dut)
+    dut.ui_in.value = controls(1, run=1, test=1)
+    dut.uio_in.value = 0x93
+    assert await clock_pulse(dut) == 0x93
+
+    # No new sampling edge: group 4 retains its initial zero.
+    dut.ui_in.value = controls(4, run=1, test=1)
+    await delay(150)
+    assert int(dut.uo_out.value) == 0
+
+    # Re-select group 1, still without a sampling edge.
+    dut.ui_in.value = controls(1, run=1, test=1)
+    await delay(150)
+    assert int(dut.uo_out.value) == 0x93
+
+    # Changing input data and unused bits without a clock does not alter Q.
+    dut.uio_in.value = 0x6C
+    for unused in range(8):
+        dut.ui_in.value = controls(1, run=1, test=1, unused=unused)
+        await delay(120)
+        assert int(dut.uo_out.value) == 0x93, (
+            f"Unused input bits affected stored sample: unused={unused}"
+        )
+
+    # One new sampling edge updates only the selected group's data; all
+    # other groups receive zero by design in TEST_MODE.
+    dut.ui_in.value = controls(4, run=1, test=1)
+    assert await clock_pulse(dut) == 0x6C
+    for other in range(8):
+        dut.ui_in.value = controls(other, run=1, test=1)
+        await delay(120)
+        expected = 0x6C if other == 4 else 0
+        assert int(dut.uo_out.value) == expected, (
+            f"After sampling group 4, group {other} shows stale/nonzero data"
+        )
+
+
+@cocotb.test()
+async def test_run_ena_and_safe_test_mode_transitions(dut):
+    """Control transitions alone must not capture; inactive RUN clears at an edge.
+
+    TEST_MODE is switched off ONLY with RUN=0 in this digital test, avoiding
+    activation of the physical combinational RO feedback in an RTL simulator.
+    """
+    await reset(dut)
+    dut.ui_in.value = controls(6, run=1, test=1)
+    dut.uio_in.value = 0xA7
+    assert await clock_pulse(dut) == 0xA7
+
+    dut.ui_in.value = controls(6, run=0, test=1)
+    await delay(150)
+    assert int(dut.uo_out.value) == 0xA7, "RUN transition changed Q without clk"
+    assert await clock_pulse(dut) == 0, "RUN=0 must clear on the next rising edge"
+
+    # TEST_MODE=0 is safe to exercise with RUN=0 (all ROs remain disabled).
+    dut.ui_in.value = controls(6, run=0, test=0)
+    dut.uio_in.value = 0xFF
+    await delay(150)
+    assert int(dut.uo_out.value) == 0
+    assert await clock_pulse(dut) == 0
+
+    dut.ui_in.value = controls(6, run=1, test=1)
+    dut.uio_in.value = 0x35
+    assert await clock_pulse(dut) == 0x35
+
+    # Global ena gates the DFFs synchronously, just like RUN.
+    dut.ena.value = 0
+    await delay(150)
+    assert int(dut.uo_out.value) == 0x35, "ena transition changed Q without clk"
+    assert await clock_pulse(dut) == 0
+    dut.ena.value = 1
+    assert await clock_pulse(dut) == 0x35
+
+    # Switch TEST_MODE off at the same time as RUN; no RO is enabled.
+    dut.ui_in.value = controls(6, run=0, test=0)
+    await delay(150)
+    assert int(dut.uo_out.value) == 0x35
+    assert await clock_pulse(dut) == 0
+
+    dut.ui_in.value = controls(6, run=1, test=1)
+    dut.uio_in.value = 0xC9
+    assert await clock_pulse(dut) == 0xC9
+    assert int(dut.uio_oe.value) == 0
+    assert int(dut.uio_out.value) == 0
+
+
+@cocotb.test()
+async def test_reset_during_continuous_sampling_and_recovery(dut):
+    """Asynchronous reset clears without a sampling edge, including clk high."""
+    await reset(dut)
+    dut.ui_in.value = controls(3, run=1, test=1)
+    for pattern in (0x12, 0xE7, 0x4B, 0xD4):
+        dut.uio_in.value = pattern
+        assert await clock_pulse(dut) == pattern
+
+    # Reset with clk already low.
+    dut.rst_n.value = 0
+    await delay(150)
+    assert int(dut.uo_out.value) == 0
+    dut.uio_in.value = 0xFF
+    assert await clock_pulse(dut) == 0, "Reset must override sampling"
+
+    dut.rst_n.value = 1
+    await delay(150)
+    assert int(dut.uo_out.value) == 0
+    dut.uio_in.value = 0x5D
+    assert await clock_pulse(dut) == 0x5D
+
+    # Assert reset while clk is HIGH and keep it high while releasing reset.
+    dut.clk.value = 1
+    await delay(150)
+    dut.rst_n.value = 0
+    await delay(150)
+    assert int(dut.uo_out.value) == 0, "Async reset failed with clk high"
+    for group in range(8):
+        dut.ui_in.value = controls(group, run=1, test=1)
+        await delay(120)
+        assert int(dut.uo_out.value) == 0, (
+            f"Reset did not clear sampling FFs in group {group}"
+        )
+
+    dut.ui_in.value = controls(3, run=1, test=1)
+    dut.rst_n.value = 1
+    await delay(150)
+    assert int(dut.uo_out.value) == 0, "Release of reset is not a sample"
+    dut.clk.value = 0
+    await delay(150)
+    dut.uio_in.value = 0xB2
+    dut.clk.value = 1
+    await delay(150)
+    assert int(dut.uo_out.value) == 0xB2, "Sampling did not recover after reset"
+    dut.clk.value = 0
+    await delay(100)
+
+
+@cocotb.test()
+async def test_falling_edges_do_not_sample(dut):
+    """Only a rising clk edge samples the asynchronous input pattern."""
+    await reset(dut)
+    dut.ui_in.value = controls(0, run=1, test=1)
+    dut.uio_in.value = 0xA6
+    dut.clk.value = 0
+    await delay(150)
+    dut.clk.value = 1
+    await delay(150)
+    assert int(dut.uo_out.value) == 0xA6
+
+    dut.uio_in.value = 0x3C
+    await delay(150)
+    assert int(dut.uo_out.value) == 0xA6, "Sample changed while clk high"
+    dut.clk.value = 0
+    await delay(150)
+    assert int(dut.uo_out.value) == 0xA6, "Sample changed on falling edge"
+    dut.clk.value = 1
+    await delay(150)
+    assert int(dut.uo_out.value) == 0x3C
+    dut.clk.value = 0
+    await delay(100)
+
+
+@cocotb.test()
+async def test_256_deterministic_samples_and_different_clock_intervals(dut):
+    """Stress group/data selection and test several digital clock intervals.
+
+    This checks digital capture/hold logic only. It does NOT assess RO
+    oscillation, jitter accumulation, entropy or bit independence in silicon.
+    """
+    import random
+
+    await reset(dut)
+    rng = random.Random(0x8A8B2026)
+
+    # Multiple groups and patterns under repeated sampling, with deterministic
+    # input vectors so RTL and gate-level use identical expectations.
+    for sample_index in range(256):
+        group = (sample_index * 5 + sample_index // 8) % 8
+        pattern = rng.randrange(256)
+        dut.ui_in.value = controls(
+            group, run=1, test=1, unused=(sample_index // 19) & 7
+        )
+        dut.uio_in.value = pattern
+        actual = await clock_pulse(dut)
+        assert actual == pattern, (
+            f"Sample {sample_index}, group {group}: expected 0x{pattern:02X}, "
+            f"got 0x{actual:02X}"
+        )
+
+        if sample_index % 32 == 0:
+            # After a sample, any different group has sampled zero.
+            dut.ui_in.value = controls((group + 1) % 8, run=1, test=1)
+            await delay(150)
+            assert int(dut.uo_out.value) == 0
+            dut.ui_in.value = controls(group, run=1, test=1)
+            await delay(150)
+            assert int(dut.uo_out.value) == pattern
+
+        if sample_index % 47 == 0:
+            # Changing data with clk low must not update the output.
+            dut.uio_in.value = pattern ^ 0xFF
+            await delay(150)
+            assert int(dut.uo_out.value) == pattern
+
+    # Different low/high clock intervals; keep long settling margins for GL.
+    # These are deterministic functional tests, not frequency/entropy tests.
+    for low_high_ns in (150, 500, 5000, 50000):
+        for group in (0, 3, 5, 7):
+            pattern = rng.randrange(256)
+            dut.clk.value = 0
+            dut.ui_in.value = controls(group, run=1, test=1)
+            dut.uio_in.value = pattern
+            await delay(low_high_ns)
+            dut.clk.value = 1
+            await delay(low_high_ns)
+            actual = int(dut.uo_out.value)
+            assert actual == pattern, (
+                f"Half-period {low_high_ns}ns, group {group}: "
+                f"expected 0x{pattern:02X}, got 0x{actual:02X}"
+            )
+            dut.clk.value = 0
+            await delay(100)
+
+    assert int(dut.uio_oe.value) == 0
+    assert int(dut.uio_out.value) == 0

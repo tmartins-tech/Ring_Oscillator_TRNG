@@ -1,9 +1,9 @@
 /*
- * 8x8 Ring Oscillator TRNG - raw bit sampler
- * 64 independent 15-inversion ring oscillators (14 INV + 1 NAND).
+ * 16x8 Ring Oscillator TRNG - raw bit sampler
+ * 128 independent 15-inversion ring oscillators (14 INV + 1 NAND).
  * One D flip-flop per oscillator, eight selected outputs, no XOR.
  *
- * TEST_MODE injects a known 8-bit pattern into the 64 sampling flip-flops,
+ * TEST_MODE injects a known 8-bit pattern into the 128 sampling flip-flops,
  * without running any ring. It verifies the sampling and readout logic,
  * but does not demonstrate physical entropy or RO oscillation.
  *
@@ -50,7 +50,7 @@ module ro_trng_ring15 (
     assign osc = node[1];
 endmodule
 
-module tt_um_tmartins_ro_trng_8x8 (
+module tt_um_tmartins_ro_trng_16x8 (
     input  wire [7:0] ui_in,
     output wire [7:0] uo_out,
     input  wire [7:0] uio_in,
@@ -60,25 +60,25 @@ module tt_um_tmartins_ro_trng_8x8 (
     input  wire       clk,
     input  wire       rst_n
 );
-    // ui_in[2:0]: group (0..7), selects eight ROs and output bits
+    // ui_in[2:0]: group low 3 bits; ui_in[5]: group high bit (0..15)
     // ui_in[3]:   RUN, allows the selected ROs to oscillate
     // ui_in[4]:   TEST_MODE; 1=sample uio_in[7:0] instead of real ROs
-    // ui_in[7:5]: unused
+    // ui_in[7:6]: unused
     // clk:        sampling clock, every rising edge produces a new sample
     // uo_out[7:0]: eight raw bits from the selected group's eight DFFs
     // uio_in[7:0]: test pattern, used ONLY when TEST_MODE=1
     // uio_out and uio_oe: all zero, no bidirectional output drivers
 
-    wire [2:0] group_sel = ui_in[2:0];
+    wire [3:0] group_sel = {ui_in[5], ui_in[2:0]};
     wire run_enable = ena && rst_n && ui_in[3];
     wire test_mode  = ui_in[4];
     wire ring_enable = run_enable && !test_mode;
 
-    (* keep = "true" *) wire [63:0] sampled_bits;
+    (* keep = "true" *) wire [127:0] sampled_bits;
     genvar i;
     generate
-        for (i = 0; i < 64; i = i + 1) begin : g_ro
-            localparam [2:0] GROUP = (i / 8);
+        for (i = 0; i < 128; i = i + 1) begin : g_ro
+            localparam [3:0] GROUP = (i / 8);
             localparam integer LANE = (i % 8);
             wire selected = (group_sel == GROUP);
             wire en_local = ring_enable && selected;
@@ -95,7 +95,7 @@ module tt_um_tmartins_ro_trng_8x8 (
                 ? (selected ? uio_in[LANE] : 1'b0)
                 : ro_signal;
 
-            // One DFF per RO. All 64 DFFs use the external sampling clock.
+            // One DFF per RO. All 128 DFFs use the external sampling clock.
             // There is no XOR, counter or autonomous pseudo-random logic.
             (* keep = "true" *) reg sample_q;
             always @(posedge clk or negedge rst_n) begin
@@ -110,12 +110,12 @@ module tt_um_tmartins_ro_trng_8x8 (
         end
     endgenerate
 
-    // Eight 8:1 multiplexers (one per output lane), common group selector.
-    // MUXes are deliberately AFTER the 64 sampling DFFs.
+    // Eight 16:1 multiplexers (one per output lane), common group selector.
+    // MUXes are deliberately AFTER the 128 sampling DFFs.
     assign uo_out = sampled_bits[{group_sel, 3'b000} +: 8];
     assign uio_out = 8'b00000000;
     assign uio_oe  = 8'b00000000;
 
-    wire _unused = &{ui_in[7:5], 1'b0};
+    wire _unused = &{ui_in[7:6], 1'b0};
 endmodule
 `default_nettype wire

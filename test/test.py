@@ -1,7 +1,7 @@
-"""Deterministic Cocotb tests for the 16x8 RO-TRNG digital sampling path.
+"""Deterministic Cocotb tests for the 12x8 RO-TRNG digital sampling path.
 
 TEST_MODE disables all ring oscillators and routes uio_in[7:0] through the
-128 sampling DFFs and output selection. Test results are deterministic in both
+96 sampling DFFs and output selection. Test results are deterministic in both
 RTL and gate-level simulation; they do not prove physical entropy.
 """
 
@@ -38,7 +38,7 @@ async def clock_pulse(dut):
 
 
 def controls(group, run=1, test=1, unused=0):
-    """4-bit group index: bit 3 on ui_in[5], bits 2:0 on ui_in[2:0]."""
+    """4-bit group code (0..11 valid; 12..15 reserved): high bit ui_in[5]."""
     assert 0 <= group < 16
     return (((unused & 0x3) << 6) | (((group >> 3) & 1) << 5)
             | ((test & 1) << 4) | ((run & 1) << 3) | (group & 0x7))
@@ -51,7 +51,7 @@ async def test_all_groups_and_sample_capture(dut):
     assert int(dut.uio_out.value) == 0
 
     patterns = [0xA5, 0x3C, 0x81, 0x5A, 0xC3, 0xF0, 0x0F, 0x96,
-                0x69, 0x12, 0xE7, 0x4B, 0xD4, 0xB2, 0x35, 0xCA]
+                0x69, 0x12, 0xE7, 0x4B]
 
     for group, pattern in enumerate(patterns):
         # During TEST_MODE, only the selected group's DFFs see the input.
@@ -151,10 +151,10 @@ async def test_async_reset_and_group_isolation(dut):
 
 @cocotb.test()
 async def test_walking_one_and_zero_every_lane_every_group(dut):
-    """Detect stuck, swapped or coupled data lanes across all sixteen groups."""
+    """Detect stuck, swapped or coupled data lanes across all twelve groups."""
     await reset(dut)
 
-    for group in range(16):
+    for group in range(12):
         dut.ui_in.value = controls(group, run=1, test=1)
         for bit in range(8):
             walking_one = 1 << bit
@@ -208,7 +208,7 @@ async def test_group_mux_changes_between_sampling_edges(dut):
     # other groups receive zero by design in TEST_MODE.
     dut.ui_in.value = controls(4, run=1, test=1)
     assert await clock_pulse(dut) == 0x6C
-    for other in range(16):
+    for other in range(12):
         dut.ui_in.value = controls(other, run=1, test=1)
         await delay(120)
         expected = 0x6C if other == 4 else 0
@@ -294,7 +294,7 @@ async def test_reset_during_continuous_sampling_and_recovery(dut):
     dut.rst_n.value = 0
     await delay(150)
     assert int(dut.uo_out.value) == 0, "Async reset failed with clk high"
-    for group in range(16):
+    for group in range(12):
         dut.ui_in.value = controls(group, run=1, test=1)
         await delay(120)
         assert int(dut.uo_out.value) == 0, (
@@ -358,7 +358,7 @@ async def test_256_deterministic_samples_and_different_clock_intervals(dut):
     # Multiple groups and patterns under repeated sampling, with deterministic
     # input vectors so RTL and gate-level use identical expectations.
     for sample_index in range(256):
-        group = (sample_index * 5 + sample_index // 8) % 16
+        group = (sample_index * 5 + sample_index // 8) % 12
         pattern = rng.randrange(256)
         dut.ui_in.value = controls(
             group, run=1, test=1, unused=(sample_index // 19) & 3
@@ -372,7 +372,7 @@ async def test_256_deterministic_samples_and_different_clock_intervals(dut):
 
         if sample_index % 32 == 0:
             # After a sample, any different group has sampled zero.
-            dut.ui_in.value = controls((group + 1) % 16, run=1, test=1)
+            dut.ui_in.value = controls((group + 1) % 12, run=1, test=1)
             await delay(150)
             assert int(dut.uo_out.value) == 0
             dut.ui_in.value = controls(group, run=1, test=1)
@@ -388,7 +388,7 @@ async def test_256_deterministic_samples_and_different_clock_intervals(dut):
     # Different low/high clock intervals; keep long settling margins for GL.
     # These are deterministic functional tests, not frequency/entropy tests.
     for low_high_ns in (150, 500, 5000, 50000):
-        for group in (0, 3, 7, 8, 12, 15):
+        for group in (0, 3, 7, 8, 10, 11):
             pattern = rng.randrange(256)
             dut.clk.value = 0
             dut.ui_in.value = controls(group, run=1, test=1)
@@ -410,7 +410,7 @@ async def test_256_deterministic_samples_and_different_clock_intervals(dut):
 
 @cocotb.test()
 async def test_group_high_bit_selection_and_separation(dut):
-    """Verify ui_in[5] chooses groups 8..15, not their lower 0..7 aliases."""
+    """Verify ui_in[5] chooses groups 8..11, not lower group aliases."""
     await reset(dut)
     dut.ui_in.value = controls(0)
     dut.uio_in.value = 0x55
@@ -430,12 +430,54 @@ async def test_group_high_bit_selection_and_separation(dut):
     assert int(dut.uo_out.value) == 0xA6
 
     # Also exercise the uppermost group and high/low bank separation.
-    dut.ui_in.value = controls(15)
+    dut.ui_in.value = controls(11)
     dut.uio_in.value = 0x3C
     assert await clock_pulse(dut) == 0x3C
-    dut.ui_in.value = controls(7)
+    dut.ui_in.value = controls(3)
     await delay(150)
-    assert int(dut.uo_out.value) == 0, "Group 15 incorrectly aliases group 7"
-    dut.ui_in.value = controls(15)
+    assert int(dut.uo_out.value) == 0, "Group 11 incorrectly aliases group 3"
+    dut.ui_in.value = controls(11)
     await delay(150)
     assert int(dut.uo_out.value) == 0x3C
+
+
+@cocotb.test()
+async def test_invalid_group_codes_are_safe_and_do_not_alias(dut):
+    """Codes 12..15 have no RO group: always drive a defined zero byte."""
+    await reset(dut)
+
+    # Capture known values in two valid groups, then test invalid codes.
+    dut.ui_in.value = controls(8, run=1, test=1)
+    dut.uio_in.value = 0xA6
+    assert await clock_pulse(dut) == 0xA6
+    dut.ui_in.value = controls(11, run=1, test=1)
+    dut.uio_in.value = 0x5C
+    assert await clock_pulse(dut) == 0x5C
+
+    for group in range(12, 16):
+        dut.ui_in.value = controls(group, run=1, test=1)
+        dut.uio_in.value = 0xFF
+        await delay(150)
+        assert int(dut.uo_out.value) == 0, (
+            f"Invalid group {group} showed a nonzero byte before clk"
+        )
+        assert await clock_pulse(dut) == 0, (
+            f"Invalid group {group} gave a nonzero byte after sampling"
+        )
+        dut.uio_in.value = 0x00
+        await delay(150)
+        assert int(dut.uo_out.value) == 0
+        assert int(dut.uio_oe.value) == 0
+        assert int(dut.uio_out.value) == 0
+
+    # No unintended alias: all real groups were clocked with zero during
+    # the invalid selection in digital TEST_MODE.
+    for group in (0, 3, 8, 11):
+        dut.ui_in.value = controls(group, run=1, test=1)
+        await delay(150)
+        assert int(dut.uo_out.value) == 0, (
+            f"Invalid group incorrectly aliased valid group {group}"
+        )
+    dut.ui_in.value = controls(11, run=1, test=1)
+    dut.uio_in.value = 0xB2
+    assert await clock_pulse(dut) == 0xB2

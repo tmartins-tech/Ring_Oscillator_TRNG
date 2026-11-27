@@ -1,13 +1,13 @@
 # Tiny Tapeout SKY130 Verilog project
 project:
-  title: "8x8 Ring Oscillator TRNG - Raw Bit Sampler"
+  title: "16x8 Ring Oscillator TRNG - Raw Bit Sampler"
   author: "tmartins-tech"
   discord: ""
-  description: "64 enabled ring oscillators in eight groups, individually sampled by 64 DFFs, with selectable 8-bit raw output and no XOR."
+  description: "128 enabled ring oscillators in sixteen groups, individually sampled by 128 DFFs, with selectable 8-bit raw output and no XOR."
   language: "Verilog"
   clock_hz: 1000000  # Nominal example; sampling clock may be varied externally
   tiles: "1x1"      # Initial target; physical feasibility determined by GDS
-  top_module: "tt_um_tmartins_ro_trng_8x8"
+  top_module: "tt_um_tmartins_ro_trng_16x8"
   source_files:
     - "project.v"
 
@@ -17,7 +17,7 @@ pinout:
   ui[2]: "GROUP2"
   ui[3]: "RUN"
   ui[4]: "TEST_MODE"
-  ui[5]: ""
+  ui[5]: "GROUP3"
   ui[6]: ""
   ui[7]: ""
   uo[0]: "BIT0"

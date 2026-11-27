@@ -304,6 +304,9 @@ async def test_reset_during_continuous_sampling_and_recovery(dut):
     dut.clk.value = 0
     await delay(150)
     dut.uio_in.value = 0xB2
+    # Keep D stable before the clock edge. Without this setup interval the
+    # gate-level model may legitimately capture the previous pattern (0x5D).
+    await delay(150)
     dut.clk.value = 1
     await delay(150)
     assert int(dut.uo_out.value) == 0xB2, "Sampling did not recover after reset"

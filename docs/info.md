@@ -1,16 +1,16 @@
-# 16x8 Ring Oscillator TRNG — Raw Bit Sampler
+# 12x8 Ring Oscillator TRNG — Raw Bit Sampler
 
 ## How it works
 
-This design implements 128 physically distinct, enable-controlled ring
-oscillators, arranged as sixteen groups of eight. Each oscillator has
+This design implements 96 physically distinct, enable-controlled ring
+oscillators, arranged as twelve groups of eight. Each oscillator has
 15 inverting stages: 14 SKY130 HD inverters and one NAND enable gate.
 
-Four input bits select a group: `ui_in[2:0]` are the low three bits
+Four input bits select a group (0..11; 12..15 return zero): `ui_in[2:0]` are the low three bits
 and `ui_in[5]` is the high bit. With `RUN` asserted and `TEST_MODE=0`,
-only that group's eight ring oscillators are enabled. All 128 oscillator outputs
+only that group's eight ring oscillators are enabled. All 96 oscillator outputs
 are connected to individual D flip-flops, each clocked by the common
-external `clk` input. Eight 16:1 multiplexers, placed AFTER the flip-flops,
+external `clk` input. Eight 12:1 multiplexers, placed AFTER the flip-flops,
 select the eight sampled bits of the chosen group for `uo_out[7:0]`.
 
 Each rising edge of `clk` captures a new 8-bit sample. Changing `clk` frequency
@@ -46,10 +46,12 @@ digital readout. Physical entropy has not been measured or guaranteed.
 3. Set a known test byte on `uio_in[7:0]`.
 4. Generate a rising edge of `clk` and read the byte from `uo_out[7:0]`.
 5. Change the test byte without a new clock edge: the output should hold.
-6. Repeat for all sixteen groups. `test/test.py` automates these checks.
+6. Repeat for all twelve groups. `test/test.py` automates these checks.
 7. To use real ROs, set `ui_in[4]=0`. Select a group, assert RUN, and
    sample with the external clock. Discard samples after switching groups
    if startup transients are a concern.
+
+Groups 12..15 do not enable any RO and their outputs are defined to be zero.
 
 ## Important limitations
 

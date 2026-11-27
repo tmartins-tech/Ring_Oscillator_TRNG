@@ -1,20 +1,58 @@
-<!---
-
-This file is used to generate your project datasheet. Please fill in the information below and delete any unused
-sections.
-
-You can also include images in this folder and reference them in the markdown. Each image must be less than
-512 kb in size, and the combined size of all images must be less than 1 MB.
--->
+# 8x8 Ring Oscillator TRNG — Raw Bit Sampler
 
 ## How it works
 
-Explain how your project works
+This design implements 64 physically distinct, enable-controlled ring
+oscillators, arranged as eight groups of eight. Each oscillator has
+15 inverting stages: 14 SKY130 HD inverters and one NAND enable gate.
+
+Three input bits select a group. With `RUN` asserted and `TEST_MODE=0`, only
+that group's eight ring oscillators are enabled. All 64 oscillator outputs
+are connected to individual D flip-flops, each clocked by the common
+external `clk` input. Eight 8:1 multiplexers, placed AFTER the flip-flops,
+select the eight sampled bits of the chosen group for `uo_out[7:0]`.
+
+Each rising edge of `clk` captures a new 8-bit sample. Changing `clk` frequency
+changes the interval between samples. The selected oscillators remain on
+between sampling edges. There is NO XOR, post-processing, whitening,
+frequency counter or guarantee of statistical entropy.
+
+The DFFs sample signals asynchronous to `clk`; metastability and biased or
+correlated output bits are possible. Gate-level tests only validate the
+digital readout. Physical entropy has not been measured or guaranteed.
+
+## Pinout
+
+| Signal | Direction | Description |
+|---|---|---|
+| `ui_in[2:0]` | Input | Select group 0..7 |
+| `ui_in[3]` | Input | RUN (1=enabled) |
+| `ui_in[4]` | Input | TEST_MODE (1=digital self-test) |
+| `ui_in[7:5]` | Input | Unused |
+| `clk` | Input | Rising-edge sampling clock |
+| `rst_n` | Input | Active-low asynchronous reset for sample DFFs |
+| `ena` | Input | Tiny Tapeout project enable |
+| `uo_out[7:0]` | Output | Eight sampled bits of selected group |
+| `uio_in[7:0]` | Input | Test pattern when TEST_MODE=1; ignored otherwise |
+| `uio_out[7:0]` | Output | Always zero |
+| `uio_oe[7:0]` | Output | Always zero (all bidirectional pins input-only) |
 
 ## How to test
 
-Explain how to use your project
+1. Apply `rst_n=0`, then release reset.
+2. Set `ui_in[3]=1`, `ui_in[4]=1` (digital test mode) and group `ui_in[2:0]`.
+3. Set a known test byte on `uio_in[7:0]`.
+4. Generate a rising edge of `clk` and read the byte from `uo_out[7:0]`.
+5. Change the test byte without a new clock edge: the output should hold.
+6. Repeat for all eight groups. `test/test.py` automates these checks.
+7. To use real ROs, set `ui_in[4]=0`. Select a group, assert RUN, and
+   sample with the external clock. Discard samples after switching groups
+   if startup transients are a concern.
 
-## External hardware
+## Important limitations
 
-List external hardware used in your project (e.g. PMOD, LED display, etc), if any
+- TEST_MODE verifies the DFFs and output MUXes, not physical oscillation.
+- The 15-stage ROs may not oscillate in zero-delay RTL simulation.
+- The number of independent random bits per sample is unknown and may be
+  lower than eight. No statistical TRNG validation is claimed.
+- Do not change group selection around a sampling edge.

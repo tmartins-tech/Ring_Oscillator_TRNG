@@ -22,7 +22,7 @@ module tb ();
     wire VGND = 1'b0;
 `endif
 
-    tt_um_tmartins_ro_trng_16x8 user_project (
+    tt_um_tmartins_ro_trng_12x8 user_project (
 `ifdef GL_TEST
         .VPWR (VPWR),
         .VGND (VGND),
